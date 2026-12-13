@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Django sends "Referrer-Policy: same-origin" by default; tile servers need a Referer -->
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>{{ plan.start_query }} → {{ plan.finish_query }}</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+    #map { height: 100%; }
+    .panel {
+      position: absolute; top: 12px; right: 12px; z-index: 1000; width: 300px;
+      max-height: calc(100% - 48px); overflow-y: auto;
+      background: #fff; border-radius: 10px; padding: 14px 16px;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, .2); font-size: 14px;
+    }
+    .panel h1 { font-size: 16px; margin: 0 0 6px; }
+    .total { font-size: 22px; font-weight: 700; color: #0a7d32; margin: 8px 0; }
+    .muted { color: #666; font-size: 12px; }
+    ol { padding-left: 20px; margin: 8px 0 0; }
+    li { margin-bottom: 8px; }
+    .btn {
+      display: block; margin-top: 10px; padding: 9px 12px; border-radius: 8px;
+      background: #1f6feb; color: #fff; text-align: center; text-decoration: none; font-weight: 600;
+    }
+    .links a { font-size: 12px; margin-right: 8px; }
+    .stop-icon {
+      background: #0a7d32; color: #fff; border: 2px solid #fff; border-radius: 50%;
+      width: 24px; height: 24px; line-height: 24px; text-align: center;
+      font-weight: 700; font-size: 12px; box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="panel">
+    <h1>{{ plan.start_query }} → {{ plan.finish_query }}</h1>
+    <div class="muted">{{ plan.distance_miles|floatformat:0 }} miles · 500-mile range · 10 mpg · starts full</div>
+    <div class="total">${{ plan.fuel_plan.total_cost }}</div>
+    <div class="muted">{{ plan.fuel_plan.total_gallons }} gallons bought at {{ plan.fuel_plan.fuel_stops|length }} stop(s)</div>
+    {% for url in navigation.google_maps_urls %}
+      <a class="btn" href="{{ url }}" target="_blank" rel="noopener">
+        Open route in Google Maps{% if navigation.google_maps_urls|length > 1 %} (part {{ forloop.counter }}){% endif %}
+      </a>
+    {% endfor %}
+    <ol>
+      {% for f in plan.fuel_plan.fuel_stops %}
+        <li>
+          <strong>{{ f.stop.truckstop.name }}</strong><br>
+          {{ f.stop.truckstop.city }}, {{ f.stop.truckstop.state }} · mile {{ f.stop.mile_marker|floatformat:0 }}<br>
+          {{ f.gallons }} gal × ${{ f.stop.truckstop.retail_price }} = <strong>${{ f.cost }}</strong>
+        </li>
+      {% empty %}
+        <li>No fuel needed: the trip fits in one tank.</li>
+      {% endfor %}
+    </ol>
+  </div>
+
+  {{ geojson|json_script:"plan-geojson" }}
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const data = JSON.parse(document.getElementById("plan-geojson").textContent);
+    const map = L.map("map");
+    // Stadia Maps basemap (OpenStreetMap data): no API key needed on localhost / 127.0.0.1
+    L.tileLayer("https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png", {
+      maxZoom: 20,
+      referrerPolicy: "strict-origin-when-cross-origin",
+      attribution: '&copy; <a href="https://stadiamaps.com/">Stadia Maps</a> &copy; <a href="https://openmaptiles.org/">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Routing &copy; openrouteservice.org',
+    }).addTo(map);
+
+    const layer = L.geoJSON(data, {
+      style: { color: "#1f6feb", weight: 5, opacity: 0.8 },
+      pointToLayer: (feature, latlng) => {
+        const p = feature.properties;
+        if (p.kind === "fuel_stop") {
+          const icon = L.divIcon({ className: "", html: `<div class="stop-icon">${p.number}</div>`, iconSize: [24, 24] });
+          return L.marker(latlng, { icon });
+        }
+        const color = p.kind === "start" ? "#2da44e" : "#cf222e";
+        return L.circleMarker(latlng, { radius: 9, color: "#fff", weight: 3, fillColor: color, fillOpacity: 1 });
+      },
+      onEachFeature: (feature, lyr) => {
+        const p = feature.properties;
+        const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        if (p.kind === "fuel_stop") {
+          lyr.bindPopup(`<strong>${p.number}. ${esc(p.name)}</strong><br>${esc(p.city)} · mile ${p.mile_marker}<br>${p.gallons} gal × $${p.price_per_gallon} = <strong>$${p.cost}</strong>`);
+        } else if (p.kind !== "route") {
+          lyr.bindPopup(`<strong>${p.kind === "start" ? "Start" : "Finish"}</strong><br>${esc(p.name)}`);
+        }
+      },
+    }).addTo(map);
+
+    map.fitBounds(layer.getBounds(), { padding: [30, 30] });
+  </script>
+</body>
+</html>
